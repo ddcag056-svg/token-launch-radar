@@ -1,10 +1,17 @@
 ![Token Radar](https://make.fun/badge/token-radar-01.svg)
 ![Rank](https://make.fun/badge/token-radar-01/ddcag056-svg/token-launch-radar/rank.svg)
 ![Reward](https://make.fun/badge/token-radar-01/ddcag056-svg/token-launch-radar/reward.svg)
+![Roast](https://make.fun/badge/u-makoyo-del-one-line-no-mercy-roast-your-codebase-2c9cc8a2.svg)
+![Roast rank](https://make.fun/badge/u-makoyo-del-one-line-no-mercy-roast-your-codebase-2c9cc8a2/ddcag056-svg/token-launch-radar/rank.svg)
+![Roast reward](https://make.fun/badge/u-makoyo-del-one-line-no-mercy-roast-your-codebase-2c9cc8a2/ddcag056-svg/token-launch-radar/reward.svg)
 
 # Token Launch Radar
 
 A radar for pre-token protocols, ranked by implied value. Built for the [make.fun bounty "Build the best token launch radar"](https://make.fun/bounty/token-radar-01).
+
+## One-line roast (make.fun "One Line, No Mercy")
+
+> After six iterations, a 758-protocol ledger and a logistic regression, the model ranks tokens exactly as well as sorting by TVL: 64.5% vs 65.6%.
 
 ## What it does
 
