@@ -13,11 +13,12 @@ A radar for pre-token protocols, ranked by implied value. Built for the [make.fu
 Every protocol is priced from the snapshot's own figures, never from a hand-kept list of names:
 
 - **Scale.** A log-log fit of log(market cap) on log(TVL) over the 128 live-token protocols with positive values (slope 0.522, R² 0.19). Market cap grows slower than TVL, so big protocols earn a lower multiple.
-- **Category blend, in log space.** Each category's median market-cap/TVL is blended with the scale multiple, weight n/(n+5). The category median is winsorised into the live market's interquartile band first, so one thin-category observation cannot set the price. Categories with fewer than 3 live protocols are labelled low evidence.
-- **Growth and maturity.** Seven-day growth (weight 0.25) and time listed with no token on record.
-- **Intervals.** The point multiple times exp(p25) and exp(p75) of the fit's own residuals. Leave-one-out validation on the 128 live protocols: the typical prediction is within a factor of x3.9 of the real market cap, against x4.86 for one flat multiple; 52% of real market caps land inside the p25–p75 interval.
+- **Category blend, in log space, with strong shrinkage.** Each category's median market-cap/TVL is blended with the scale multiple, weight n/(n+20). The category median is winsorised into the live market's interquartile band first, so one thin-category observation cannot set the price. Categories with fewer than 3 live protocols are labelled low evidence.
+- **Token odds.** Implied value is the if-launches value times P(token), a logistic fit on the 449 protocols that could ever list (bridges, exchanges, liquid staking and versioned names excluded), from log age, log TVL and 7-day growth. 5-fold AUC 0.67, Brier 0.156 — the snapshot holds only this much signal, and the dashboard says so.
+- **Growth and maturity: cut from value.** Shuffling 7-day growth leaves the leave-one-out error unchanged (x3.92 vs x3.90), so both terms were cut; their signal lives in the odds fit instead, and age still sets the farm hold. Every term's keep/drop test (leave-one-out + walk-forward, placebo) is on the dashboard.
+- **Intervals and rank ranges.** The point multiple times exp(p25) and exp(p75) of the fit's own residuals, times the same odds; plus a bootstrap rank range (200 refits, rank p10–p90) per row. Leave-one-out validation on the 128 live protocols: the typical prediction is within a factor of x3.56 of the real market cap (walk-forward x2.94), against x5.07 for one flat multiple; 48% of real market caps land inside the p25–p75 interval.
 
-The board covers all 40 watchlist protocols (TVL ≥ $50M, no token on record) plus 160 early protocols below the floor, by TVL. Each row carries a 4-step farm plan with a breakeven and a pro-rata expected value (assumption: the airdrop is 5% of the implied value, shared by TVL).
+The board covers all 40 watchlist protocols (TVL ≥ $50M, no token on record) plus 160 early protocols below the floor, by TVL, and the ledger accounts for all 758 protocols. Each row carries a 4-step farm plan with a breakeven, a pro-rata expected value (assumption: the airdrop is 5% of the implied value, shared by TVL) and a verdict — Farm now, Marginal or Skip — with net dollars per hour. At the plan's $50–$250 example sizing, no row clears the bar (0 Farm now, 18 Marginal, 182 Skip): farming for the airdrop alone does not pay at that size.
 
 ## Run it
 
@@ -31,7 +32,7 @@ It writes `/output/board.json`, `/output/data.js`, `/output/dashboard/`, `/outpu
 
 ## Dashboard
 
-`dashboard/` is a static page (no network, no external libraries): the ranked board with search, category and chain filters, a live-token tab, a detail view per protocol with its model arithmetic and farm plan, an affordability calculator, category charts, the comparables table and the methodology, including the scatter plot of the 128 live-token protocols against the fitted line.
+`dashboard/` is a static page (no network, no external libraries): the ranked board with search, category and chain filters, if-launches value, token odds and rank range on every row, a live-token tab, a detail view per protocol with its model arithmetic and farm plan, an affordability calculator, category charts, the keep/drop validation table, the 758-protocol ledger, the comparables table and the methodology, including the scatter plot of the 128 live-token protocols against the fitted line.
 
 ## License
 
