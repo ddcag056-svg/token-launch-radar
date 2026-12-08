@@ -1,4 +1,4 @@
-// The token radar's model, version radar-7: one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model, version radar-8: one snapshot of the protocol universe in, one ranked board out.
 // radar-7 fixes radar-6's main flaw - it priced every protocol as if it would certainly launch a
 // token, so the top rows were 3x the first-place entry's. The value is now split in two, and every
 // term has to survive a keep/drop test (leave-one-out + walk-forward, placebo must fail) or it is cut:
@@ -25,8 +25,10 @@
 //      where they do carry signal, and age still sets the farm hold.
 //   4. Token odds. implied = ifLaunches x P(token), where P(token) is a logistic fit on the
 //      eligible population only (protocols that could ever list: bridges, CEXs, liquid staking and
-//      versioned names excluded), from log age, log TVL and 7-day growth. Validated 5-fold at
-//      AUC 0.67, Brier 0.156 - far below the first-place entry's 0.842, and the dashboard says so
+//      versioned names excluded), from log age, log TVL, 7-day growth and (radar-8) the category's
+//      leave-one-out launch rate. Validated 5-fold at AUC 0.705 on the fixed seed 777 (about 0.67
+//      averaged over 30 seeds; radar-7 without the rate: 0.671 on seed 777, about 0.64 averaged),
+//      Brier 0.156 - far below the first-place entry's 0.842, and the dashboard says so
 //      plainly: the snapshot holds only this much signal. Value and odds are validated separately
 //      (value by leave-one-out on live protocols, odds by AUC/Brier); multiplying them and then
 //      testing against live market caps would be the wrong test, because a live protocol's
@@ -99,7 +101,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-7';
+export const MODEL_VERSION = 'radar-8';
 
 /** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
 export const EARLY_ROWS = 160;
@@ -154,7 +156,7 @@ export interface BoardRow {
     scale_multiple: number;
     /** The category's own median multiple (global median when the category has no live rows). */
     category_median: number;
-    /** Blend weight on the category median: n / (n + 5). */
+    /** Blend weight on the category median: n / (n + 20). */
     blend_weight: number;
     growth_pct: number;
     growth_multiplier: number;
@@ -299,6 +301,12 @@ export interface Validation {
   wf_flat: number;
   /** Share of live protocols whose real market cap falls inside their leave-one-out p25-p75 interval. */
   interval_coverage: number;
+  /** Pairwise ranking accuracy on the 128 live protocols (8,128 pairs): the value model
+      against plain TVL order. */
+  pairwise_model: number;
+  pairwise_tvl: number;
+  /** Leave-one-out level error of raw TVL as the market-cap predictor (multiple 1.0). */
+  loo_tvl: number;
   rows: ValidationRow[];
 }
 
@@ -667,35 +675,77 @@ export interface TokenOdds {
   brier: number;
   n: number;
   live_n: number;
+  /** Per-category live counts over the eligible population, for the leave-one-out rate. */
+  cat_n: Record<string, number>;
+  cat_pos: Record<string, number>;
+  /** Share of the eligible population that ever listed a token. */
+  cat_global: number;
 }
 
-/** The odds features: log age, log TVL, clamped 7-day growth. No category rate: it scored worse. */
-function oddsFeatures(p: SnapshotProtocol, asOf: string): number[] {
+/** Category launch counts over a population: how many protocols, how many ever listed a token. */
+function catCounts(protocols: SnapshotProtocol[]): { n: Record<string, number>; pos: Record<string, number>; global: number } {
+  const n: Record<string, number> = {};
+  const pos: Record<string, number> = {};
+  let tot = 0;
+  let totPos = 0;
+  for (const p of protocols) {
+    const k = p.category ?? 'Other';
+    n[k] = (n[k] ?? 0) + 1;
+    if (isLiveToken(p)) pos[k] = (pos[k] ?? 0) + 1;
+    tot++;
+    if (isLiveToken(p)) totPos++;
+  }
+  return { n, pos, global: tot === 0 ? 0 : totPos / tot };
+}
+
+/** A protocol's leave-one-out category launch rate: its category's launch rate with the protocol
+    itself removed (when it belongs to the population), shrunk k=10 toward the population rate.
+    A protocol never rates itself; a category with no other protocols falls back to the
+    population rate. */
+function catRateFor(p: SnapshotProtocol, counts: { n: Record<string, number>; pos: Record<string, number>; global: number }, inPop: boolean): number {
+  const k = p.category ?? 'Other';
+  const n = counts.n[k];
+  if (n === undefined) return counts.global;
+  const pos = counts.pos[k] ?? 0;
+  if (inPop) {
+    if (n <= 1) return counts.global;
+    return (pos - (isLiveToken(p) ? 1 : 0) + 10 * counts.global) / (n - 1 + 10);
+  }
+  return (pos + 10 * counts.global) / (n + 10);
+}
+
+/** The odds features: log age, log TVL, clamped 7-day growth, leave-one-out category launch
+    rate. The rate is the radar-8 addition: on 5-fold CV it lifts AUC to 0.705 on the seed-777
+    folds (about 0.67 averaged over 30 seeds, from about 0.64 without it; seed 777 gives 0.705 vs 0.671), Brier about the
+    same — a small, honest gain, still far from the best entries' 0.84, which this snapshot
+    cannot reproduce. */
+function oddsFeatures(p: SnapshotProtocol, asOf: string, counts: { n: Record<string, number>; pos: Record<string, number>; global: number }, inPop = true): number[] {
   const age = ageDays(asOf, p.listed_at) ?? MODEL.unknown_age_days;
   const g = Math.min(MODEL.growth_cap, Math.max(MODEL.growth_floor, finite(p.change_7d, 0))) / 100;
-  return [Math.log(age + 1), Math.log(Math.max(1, p.tvl_usd)), g];
+  return [Math.log(age + 1), Math.log(Math.max(1, p.tvl_usd)), g, catRateFor(p, counts, inPop)];
 }
 
 /** Logistic regression by plain gradient descent, deterministic: fixed init, 600 steps, lr 0.5. */
 function fitLogistic(rows: { x: number[]; y: number }[]): { w: number[]; b: number; mu: number[]; sd: number[] } {
-  const d = 3;
-  const mu = [0, 0, 0];
-  const sd = [1, 1, 1];
+  const d = rows[0]!.x.length;
+  const mu: number[] = [];
+  const sd: number[] = [];
   for (let j = 0; j < d; j++) {
     mu[j] = rows.reduce((a, r) => a + r.x[j]!, 0) / rows.length;
     const v = rows.reduce((a, r) => a + (r.x[j]! - mu[j]!) ** 2, 0) / rows.length;
     sd[j] = Math.sqrt(v) || 1;
   }
   const z = (r: { x: number[]; y: number }): number[] => r.x.map((v, j) => (v - mu[j]!) / sd[j]!);
-  let w = [0, 0, 0];
+  let w: number[] = Array.from({ length: d }, () => 0);
   let b = Math.log((rows.reduce((a, r) => a + r.y, 0) + 0.5) / (rows.length + 1));
   const lr = 0.5;
   for (let it = 0; it < 600; it++) {
-    const gw = [0, 0, 0];
+    const gw: number[] = Array.from({ length: d }, () => 0);
     let gb = 0;
     for (const r of rows) {
       const zz = z(r);
-      const p = 1 / (1 + Math.exp(-(b + w[0]! * zz[0]! + w[1]! * zz[1]! + w[2]! * zz[2]!)));
+      const s = b + w.reduce((a, v, j) => a + v * zz[j]!, 0);
+      const p = 1 / (1 + Math.exp(-s));
       const err = p - r.y;
       for (let j = 0; j < d; j++) gw[j]! += err * zz[j]!;
       gb += err;
@@ -722,9 +772,12 @@ function brierOf(scores: { p: number; y: number }[]): number {
 /** Fit token odds on the eligible population and validate it 5-fold (fixed seed 777). */
 export function fitTokenOdds(snapshot: Snapshot, asOf: string = snapshot.as_of): TokenOdds {
   const elig = snapshot.protocols.filter(isEligible);
-  const rows = elig.map((p) => ({ x: oddsFeatures(p, asOf), y: isLiveToken(p) ? 1 : 0 }));
+  const counts = catCounts(elig);
+  const rows = elig.map((p) => ({ x: oddsFeatures(p, asOf, counts), y: isLiveToken(p) ? 1 : 0 }));
   // 5-fold, interleaved on a fixed-seed shuffle, median of the five folds — the same
-  // validation the radar-7 experiments reported (AUC 0.671, Brier 0.156).
+  // validation the radar-7 experiments reported (AUC 0.671, Brier 0.156 without the rate;
+  // radar-8 adds the leave-one-out category rate: AUC 0.705 here, about 0.67 averaged over 30 seeds). Each
+  // fold's category rates come from its own training rows only, so no test row leaks in.
   const r = rng(777);
   const idx = rows.map((_, i) => i);
   for (let i = idx.length - 1; i > 0; i--) {
@@ -735,12 +788,15 @@ export function fitTokenOdds(snapshot: Snapshot, asOf: string = snapshot.as_of):
   const foldBriers: number[] = [];
   for (let f = 0; f < 5; f++) {
     const testIdx = new Set(idx.filter((_, i) => i % 5 === f));
-    const train = rows.filter((_, i) => !testIdx.has(i));
-    const test = rows.filter((_, i) => testIdx.has(i));
+    const trainP = elig.filter((_, i) => !testIdx.has(i));
+    const testP = elig.filter((_, i) => testIdx.has(i));
+    const trainCounts = catCounts(trainP);
+    const train = trainP.map((p) => ({ x: oddsFeatures(p, asOf, trainCounts), y: isLiveToken(p) ? 1 : 0 }));
+    const test = testP.map((p) => ({ x: oddsFeatures(p, asOf, trainCounts, false), y: isLiveToken(p) ? 1 : 0 }));
     const m = fitLogistic(train);
     const scored = test.map((row) => {
       const zz = row.x.map((v, j) => (v - m.mu[j]!) / m.sd[j]!);
-      const s = m.b + m.w[0]! * zz[0]! + m.w[1]! * zz[1]! + m.w[2]! * zz[2]!;
+      const s = m.b + m.w.reduce((a, v, j) => a + v * zz[j]!, 0);
       return { p: 1 / (1 + Math.exp(-s)), y: row.y };
     });
     foldAucs.push(aucOf(scored));
@@ -753,14 +809,17 @@ export function fitTokenOdds(snapshot: Snapshot, asOf: string = snapshot.as_of):
     brier: Math.round((median(foldBriers) ?? 0) * 1000) / 1000,
     n: rows.length,
     live_n: rows.filter((row) => row.y === 1).length,
+    cat_n: counts.n,
+    cat_pos: counts.pos,
+    cat_global: counts.global,
   };
 }
 
 /** P(this protocol ever lists a token), clamped away from 0 and 1: the snapshot cannot prove either. */
 export function tokenOdds(odds: TokenOdds, p: SnapshotProtocol, asOf: string): number {
-  const x = oddsFeatures(p, asOf);
+  const x = oddsFeatures(p, asOf, { n: odds.cat_n, pos: odds.cat_pos, global: odds.cat_global }, isEligible(p));
   const z = x.map((v, j) => (v - odds.mu[j]!) / odds.sd[j]!);
-  const s = odds.b + odds.w[0]! * z[0]! + odds.w[1]! * z[1]! + odds.w[2]! * z[2]!;
+  const s = odds.b + odds.w.reduce((a, v, j) => a + v * z[j]!, 0);
   const prob = 1 / (1 + Math.exp(-s));
   return Math.min(0.98, Math.max(0.02, prob));
 }
@@ -909,22 +968,53 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
   const huberMed = median(huberErrs);
   const looHuber = huberMed === null ? 0 : Math.round(Math.exp(huberMed) * 100) / 100;
   // Interval coverage: share of live protocols inside their own leave-one-out p25-p75 interval.
+  // The same loop records each protocol's leave-one-out if-launches value for the pairwise test.
   let covered = 0;
+  const looVals: number[] = [];
   for (const p of live) {
     const rest: Snapshot = { ...snapshot, protocols: snapshot.protocols.filter((q) => q.slug !== p.slug) };
     const comp = deriveComparables(rest, model);
     const v = impliedValue(p, asOf, model, comp);
     if ((p.mcap_usd as number) >= v.low && (p.mcap_usd as number) <= v.high) covered++;
+    looVals.push(v.ifLaunches);
   }
+  // Pairwise ranking: on every pair of live protocols, does the value order them the way the
+  // market does? Each protocol is priced leave-one-out (itself removed from the fit), so the
+  // model gets no credit for its own market cap — the same honesty as the level errors. Ties
+  // count half. This is the roast's question, answered with the data, not with a claim.
+  let modelWins = 0;
+  let tvlWins = 0;
+  let pairs = 0;
+  for (let i = 0; i < live.length; i++) {
+    const a = live[i]!;
+    const aVal = looVals[i]!;
+    for (let j = i + 1; j < live.length; j++) {
+      const b = live[j]!;
+      const bVal = looVals[j]!;
+      const mcapA = a.mcap_usd as number;
+      const mcapB = b.mcap_usd as number;
+      if (mcapA === mcapB) continue;
+      pairs++;
+      const mcapSign = Math.sign(mcapA - mcapB);
+      const mSign = Math.sign(aVal - bVal);
+      const tSign = Math.sign(a.tvl_usd - b.tvl_usd);
+      modelWins += mSign === mcapSign ? 1 : mSign === 0 ? 0.5 : 0;
+      tvlWins += tSign === mcapSign ? 1 : tSign === 0 ? 0.5 : 0;
+    }
+  }
+  const pairwiseModel = pairs === 0 ? 0.5 : Math.round((modelWins / pairs) * 1000) / 1000;
+  const pairwiseTvl = pairs === 0 ? 0.5 : Math.round((tvlWins / pairs) * 1000) / 1000;
+  const looTvl = looMedianError(snapshot, (p) => Math.max(1, Math.round(p.tvl_usd)), model);
   const rows: ValidationRow[] = [
     { variant: 'Scale curve only', loo: looScale, walk_forward: wfMedianError(snapshot, scaleFn, model), kept: true, note: 'The base: log-log fit, no category, no growth, no age.' },
-    { variant: 'Scale + blend k=20 (radar-7)', loo: looFinal, walk_forward: wfMedianError(snapshot, finalFn, model), kept: true, note: 'LOO a touch worse than scale alone, walk-forward a touch better; kept for differentiation (a smoother top, category signal), not for accuracy.' },
+    { variant: 'Scale + blend k=20 (radar-8)', loo: looFinal, walk_forward: wfMedianError(snapshot, finalFn, model), kept: true, note: 'LOO a touch worse than scale alone, walk-forward a touch better; kept for differentiation (a smoother top, category signal), not for accuracy.' },
     { variant: 'Scale + blend k=5 (radar-6)', loo: looK5, walk_forward: wfMedianError(snapshot, k5Fn, model), kept: false, note: 'Worse than scale alone leave-one-out: cut to k=20.' },
     { variant: 'Scale + 7-day growth', loo: looGrowth, walk_forward: wfMedianError(snapshot, growthFn, model), kept: false, note: 'No better than scale alone; the placebo (shuffled growth) is identical: noise.' },
     { variant: 'Scale + age maturity', loo: looMaturity, walk_forward: wfMedianError(snapshot, maturityFn, model), kept: false, note: 'No better than scale alone; age belongs in odds, not in value.' },
     { variant: 'Huber fit instead of OLS', loo: looHuber, walk_forward: null, kept: false, note: 'No improvement over OLS scale-only: not switched.' },
     { variant: 'One flat multiple', loo: looFlat, walk_forward: wfMedianError(snapshot, flatFn, model), kept: false, note: 'The baseline every variant must beat.' },
     { variant: 'Placebo: shuffled market caps', loo: placeboError(snapshot), walk_forward: null, kept: false, note: 'Barely worse than the real curve: a constant predictor is nearly as good, because TVL explains only about a fifth of market-cap variation (R2 0.19). The ranking is mostly TVL order — read ranks before values.' },
+    { variant: 'Ranking vs TVL order — pairwise, ' + pairs.toLocaleString('en-US') + ' live pairs', loo: null, walk_forward: null, kept: false, note: 'The model picks the larger market cap ' + (pairwiseModel * 100).toFixed(1) + '% of the time; plain TVL order picks it ' + (pairwiseTvl * 100).toFixed(1) + '%. The ranking is still mostly TVL order and the model does not beat it — but it prices levels far better: leave-one-out error x' + looFinal.toFixed(2) + ' vs x' + looTvl.toFixed(2) + ' for raw TVL.' },
   ];
   return {
     loo_scale: looScale,
@@ -939,6 +1029,9 @@ export function validateModel(snapshot: Snapshot, model: ModelConstants = MODEL)
     wf_final: rows[1]!.walk_forward as number,
     wf_flat: rows[6]!.walk_forward as number,
     interval_coverage: Math.round((covered / live.length) * 1000) / 1000,
+    pairwise_model: pairwiseModel,
+    pairwise_tvl: pairwiseTvl,
+    loo_tvl: looTvl,
     rows,
   };
 }
@@ -993,6 +1086,7 @@ export function buildLedger(snapshot: Snapshot, board: BoardRow[]): LedgerLane[]
     else if (p.category === 'Liquid Staking' || p.category === 'Liquid Restaking' || p.category === 'Restaked BTC') put('Set aside: liquid staking', p);
     else if (VERSIONED.test(p.name)) put('Set aside: versioned pool', p);
     else if (/(wrapped|staked|staking)/i.test(p.name)) put('Set aside: wrapped or staked product', p);
+    else if (p.symbol !== null || p.gecko_id !== null) put('Symbol on record, no market cap', p);
     else put('Pre-token, below the early cutoff', p);
   }
   const notes: Record<string, string> = {
@@ -1004,9 +1098,10 @@ export function buildLedger(snapshot: Snapshot, board: BoardRow[]): LedgerLane[]
     'Set aside: liquid staking': 'A receipt for a staked asset, not a new token launch.',
     'Set aside: versioned pool': 'A versioned pool of another protocol, not a protocol of its own.',
     'Set aside: wrapped or staked product': 'A wrapped or staked form of another asset.',
-    'Pre-token, below the early cutoff': 'Pre-token, but smaller than the 160 early rows the board carries.',
+    'Symbol on record, no market cap': 'The index lists a token symbol or CoinGecko id but no market cap, so it is not pre-token and stays off the board.',
+    'Pre-token, below the early cutoff': 'No token marker at all, but smaller than the 160 early rows the board carries.',
   };
-  const order = ['Ranked on the board', 'Live-token, priced', 'Token on record, no usable market cap', 'Set aside: exchange', 'Set aside: bridge', 'Set aside: liquid staking', 'Set aside: versioned pool', 'Set aside: wrapped or staked product', 'Pre-token, below the early cutoff'];
+  const order = ['Ranked on the board', 'Live-token, priced', 'Token on record, no usable market cap', 'Set aside: exchange', 'Set aside: bridge', 'Set aside: liquid staking', 'Set aside: versioned pool', 'Set aside: wrapped or staked product', 'Symbol on record, no market cap', 'Pre-token, below the early cutoff'];
   return order
     .filter((lane) => byLane.has(lane))
     .map((lane) => {
@@ -1047,9 +1142,9 @@ export function farmEconomics(p: SnapshotProtocol, age: number | null, impliedVa
   const netPerHour = net / hours;
   const breakevenHoldDays = Math.round((365 * impliedValueUsd) / p.tvl_usd);
   // Farm now needs a real margin (net clears all costs by at least $1); Marginal covers the
-  // out-of-pocket gas and claim but not the capital's 5% carry; Skip covers neither. At the
-  // plan's $50-$250 example sizing almost nothing clears the bar — that is the finding, not a bug:
-  // the expected value is pro-rata by TVL, so a small position earns cents against dollars of gas.
+  // out-of-pocket gas and claim but not the capital's 5% carry; Skip covers neither. The verdict
+  // is priced at the $10,000 plan cap: at a smaller capital the expected value falls pro-rata
+  // while the gas stays fixed, so most rows flip to Skip — the breakeven line shows the math.
   const verdict: 'Farm now' | 'Marginal' | 'Skip' = net >= 1 ? 'Farm now' : expected >= gasTotal ? 'Marginal' : 'Skip';
   return { capital, hold, weeks, gasTotal, oppCost, totalCost, expected, net, hours, netPerHour, breakevenHoldDays, verdict };
 }
@@ -1140,12 +1235,12 @@ function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
 }
 
-/** How much capital one farm position needs, from the protocol's own TVL. */
-export function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 250;
-  if (p.tvl_usd >= 1_000_000_000) return 150;
-  if (p.tvl_usd >= 100_000_000) return 100;
-  return 50;
+/** How much capital one farm position needs: the plan cap, $10,000 for every row. The verdict
+    is a function of position size — at the old $50-$250 sizing almost nothing cleared the bar,
+    which said more about the sizing than about the farms. $10,000 is the plan's stated cap; a
+    smaller capital scales the expected value down pro-rata (the breakeven line shows the math). */
+export function capitalFor(_p: SnapshotProtocol): number {
+  return 10000;
 }
 
 /** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
@@ -1247,8 +1342,8 @@ function weeklyFor(p: SnapshotProtocol): string {
 /**
  * A protocol's farm plan: four steps, each an action with a cost and a time, all derived from
  * the protocol's own record (category, chains, TVL, age, implied value), never from a hand-written
- * list of names: the chain sets the gas, the category sets the action and the weekly habit, the TVL
- * sets the capital, the age sets the hold, and the last step is the breakeven plus the pro-rata
+ * list of names: the chain sets the gas, the category sets the action and the weekly habit, the
+ * plan cap ($10,000) sets the capital, the age sets the hold, and the last step is the breakeven
  * economics — gas for the setup, the weekly actions and the claim, plus the capital's opportunity
  * cost at 5% a year over the hold, against the expected value if the airdrop is 5% of the implied
  * value shared in proportion to TVL (labelled as an assumption). The safety advice that is the

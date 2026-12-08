@@ -1,4 +1,4 @@
-// Token launch radar, radar-7 (Node 22, standard library only).
+// Token launch radar, radar-8 (Node 22, standard library only).
 //
 // Run:  node main.ts --input <snapshot.json|directory> --output <dir>
 // The grader mounts the sealed snapshot at /input and takes /output; outside

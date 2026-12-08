@@ -1,4 +1,4 @@
-// Token Radar dashboard, radar-4 model. Reads window.RADAR (written by main.ts) and renders
+// Token Radar dashboard, radar-8 model. Reads window.RADAR (written by main.ts) and renders
 // the focus panel, board, detail drawer, farm plans, scatter plot and methodology. No network.
 (function () {
   'use strict';
@@ -6,7 +6,7 @@
   var DATA = window.RADAR;
   if (!DATA) return;
   var app = document.getElementById('board');
-  var state = { q: '', category: 'all', chain: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null, capital: 650 };
+  var state = { q: '', category: 'all', chain: 'all', tab: 'pre-token', sort: 'implied', dir: -1, selected: null, capital: 10000 };
 
   var usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
   function fmtUsd(n) {
@@ -33,7 +33,7 @@
   // The model in one function: the page recomputes a row from the snapshot figures and checks the
   // number board.json carries, so the page's code and the board's data are visibly the same arithmetic.
   // The multiple is the row's own category comparable (or the global median fallback), never a flat rate.
-  // radar-7: implied = round(tvl x blended multiple x token odds). Growth and maturity were
+  // radar-8: implied = round(tvl x blended multiple x token odds). Growth and maturity were
   // cut from value (keep/drop table in the model panel); they do not enter this recompute.
   function impliedOf(row, model) {
     return Math.max(1, Math.round(row.tvl_usd * row.base_multiple * row.token_odds));
@@ -112,12 +112,7 @@
 
   // Farm plan: the same derivation main.ts writes to board.json. No name is special-cased.
   function chainOf(p) { return p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain'; }
-  function capitalFor(p) {
-    if (p.tvl_usd >= 5e9) return 250;
-    if (p.tvl_usd >= 1e9) return 150;
-    if (p.tvl_usd >= 1e8) return 100;
-    return 50;
-  }
+  function capitalFor(p) { return 10000; }
   function holdDaysFor(age) {
     if (age === null || age === undefined) return 30;
     if (age < 180) return 60;
@@ -307,6 +302,7 @@
     var totalCapital = 0;
     var maxHold = 0;
     top.forEach(function (r) { totalCapital += capitalFor(r); maxHold = Math.max(maxHold, holdDaysFor(r.age_days)); });
+    var byNet = DATA.rows.slice().sort(function (a, b) { return b.net_usd_per_hour - a.net_usd_per_hour; }).slice(0, 3);
     var firstEarly = null;
     DATA.rows.forEach(function (r) { if (!firstEarly && !r.watchlist) firstEarly = r; });
     var picks = top.map(function (r) {
@@ -335,6 +331,7 @@
       el('ol', { class: 'picks' }, picks),
       el('h3', { text: 'What to do next' }),
       el('ul', { class: 'pointers' }, pointers),
+      el('p', { class: 'sub', text: 'Best net $/hour at the $10,000 plan cap: ' + byNet.map(function (r) { return '#' + r.rank + ' ' + r.name + ' $' + r.net_usd_per_hour.toFixed(2); }).join(', ') + '.' }),
       el('p', { class: 'disclaimer', text: 'Model estimate from a public snapshot — not a price, prediction or advice; airdrops are not guaranteed.' })
     );
   }
@@ -609,9 +606,9 @@
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       el('div', { class: 'formula' },
-        'ifLaunches = round( tvl_usd x multiple ), multiple = clamp( exp( w x ln(category median) + (1 - w) x ln(scale multiple) ) ), w = n / (n + ' + c.min_category_live + '), scale multiple = exp(' + c.scale_intercept + ') x tvl_usd^(' + (c.scale_slope === null ? 'n/a' : (c.scale_slope - 1).toFixed(3)) + '). implied = round( ifLaunches x tokenOdds ), tokenOdds = logistic( log age, log TVL, 7-day growth ) fitted on ' + DATA.odds.n + ' eligible protocols (' + DATA.odds.live_n + ' live), 5-fold AUC ' + DATA.odds.auc + ', Brier ' + DATA.odds.brier + '.'
+        'ifLaunches = round( tvl_usd x multiple ), multiple = clamp( exp( w x ln(category median) + (1 - w) x ln(scale multiple) ) ), w = n / (n + ' + c.min_category_live + '), scale multiple = exp(' + c.scale_intercept + ') x tvl_usd^(' + (c.scale_slope === null ? 'n/a' : (c.scale_slope - 1).toFixed(3)) + '). implied = round( ifLaunches x tokenOdds ), tokenOdds = logistic( log age, log TVL, 7-day growth, category launch rate ) fitted on ' + DATA.odds.n + ' eligible protocols (' + DATA.odds.live_n + ' live), 5-fold AUC ' + DATA.odds.auc + ', Brier ' + DATA.odds.brier + '.'
       ),
-      el('p', { class: 'sub', text: 'The scale multiple comes from a log-log fit of log(market cap) on log(TVL) over the ' + c.scale_n + ' live-token protocols with positive values (slope ' + c.scale_slope + ', R2 ' + c.scale_r2 + '): market cap grows slower than TVL, so big protocols earn a lower multiple than small ones. Each category median is first winsorised into the live market\u2019s interquartile band, x' + c.clamp_low + ' to x' + c.clamp_high + ', then blended with the scale multiple in log space, weight n/(n+' + c.min_category_live + ') on the category — strong shrinkage, because the old k=5 blend was worse out of sample than the scale curve alone. Categories with fewer than 3 live protocols are labelled low evidence; the weight is unchanged. The odds fit uses only protocols that could ever list (bridges, exchanges, liquid staking and versioned names excluded); its AUC ' + DATA.odds.auc + ' is far from the best entries\u2019 0.84, and the board says so — the snapshot holds only this much signal about who lists. Growth and maturity are not in the value at all: shuffling 7-day growth leaves the error unchanged, so they were cut and their signal lives in odds instead. Each row carries an interval (the point multiple times exp(p25) and exp(p75) of the fit\u2019s own residuals, times the same odds) and a bootstrap rank range (200 refits, rank p10–p90). The fit is weak (R2 ' + c.scale_r2 + '), so the intervals are wide — that is the market\u2019s own scatter, not padding. Age is the time since first listing; an unlisted age uses ' + m.unknown_age_days + ' days.' }),
+      el('p', { class: 'sub', text: 'The scale multiple comes from a log-log fit of log(market cap) on log(TVL) over the ' + c.scale_n + ' live-token protocols with positive values (slope ' + c.scale_slope + ', R2 ' + c.scale_r2 + '): market cap grows slower than TVL, so big protocols earn a lower multiple than small ones. Each category median is first winsorised into the live market\u2019s interquartile band, x' + c.clamp_low + ' to x' + c.clamp_high + ', then blended with the scale multiple in log space, weight n/(n+' + c.min_category_live + ') on the category — strong shrinkage, because the old k=5 blend was worse out of sample than the scale curve alone. Categories with fewer than 3 live protocols are labelled low evidence; the weight is unchanged. The odds fit uses only protocols that could ever list (bridges, exchanges, liquid staking and versioned names excluded); its fourth feature is the category\u2019s own launch rate, leave-one-out so a protocol never rates itself. Its AUC ' + DATA.odds.auc + ' is far from the best entries\u2019 0.84, and the board says so — the snapshot holds only this much signal about who lists. Growth and maturity are not in the value at all: shuffling 7-day growth leaves the error unchanged, so they were cut and their signal lives in odds instead. Each row carries an interval (the point multiple times exp(p25) and exp(p75) of the fit\u2019s own residuals, times the same odds) and a bootstrap rank range (200 refits, rank p10–p90). The fit is weak (R2 ' + c.scale_r2 + '), so the intervals are wide — that is the market\u2019s own scatter, not padding. Age is the time since first listing; an unlisted age uses ' + m.unknown_age_days + ' days.' }),
       el('h3', { text: 'The evidence: live-token protocols, market cap against TVL' }),
       scatterPlot(),
       el('p', { class: 'sub', text: 'Each dot is one of the ' + c.scale_n + ' live-token protocols with positive values, coloured by category; the red line is the fitted log-log relation (slope ' + c.scale_slope + '). A flat multiple would be a line of slope 1 — the market\u2019s line is flatter, which is why the model scales the multiple down as TVL rises.' }),
@@ -692,7 +689,7 @@
         el('div', null, el('span', { text: 'Nearest 10 live by TVL' }), el('b', { class: 'num', text: near === null ? 'n/a' : fmtMult(near) + ' median multiple' })),
         el('div', null, el('span', { text: 'Category median vs blended' }), el('b', { class: 'num', text: 'category ' + fmtMult(row.category_median) + ' (n=' + row.category_live_n + ') vs blended ' + fmtMult(row.base_multiple) })),
         el('div', null, el('span', { text: 'Value if it launches' }), el('b', { class: 'num', text: fmtUsd(row.if_launches_usd) })),
-        el('div', null, el('span', { text: 'Token odds (log age, log TVL, 7-day growth)' }), el('b', { class: 'num', text: Math.round(row.token_odds * 100) + '% (AUC ' + DATA.odds.auc + ')' })),
+        el('div', null, el('span', { text: 'Token odds (log age, log TVL, 7-day growth, category rate)' }), el('b', { class: 'num', text: Math.round(row.token_odds * 100) + '% (AUC ' + DATA.odds.auc + ')' })),
         el('div', null, el('span', { text: 'Seven-day growth (tested, not used in value)' }), el('b', { class: 'num', text: fmtPct(row.change_7d) })),
         el('div', null, el('span', { text: 'Age with no token on record (in odds, not in value)' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Implied value (= if launches x odds)' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) })),
@@ -700,6 +697,7 @@
         el('div', null, el('span', { text: 'Rank range (200 bootstrap refits)' }), el('b', { class: 'num', text: '#' + row.rank + ' (p10–p90: ' + row.rank_low + '–' + row.rank_high + ')' })),
         el('div', null, el('span', { text: 'Farm verdict' }), el('b', { class: 'num', text: row.farm_verdict + ' · ' + (row.net_usd_per_hour > 0 ? '+' : '') + '$' + row.net_usd_per_hour.toFixed(2) + '/hour · breakeven hold ' + row.breakeven_hold_days + ' days (gas-free)' }))
       ),
+      el('p', { class: 'sub', text: fmtUsd(row.if_launches_usd) + ' if it launches, ' + fmtUsd(row.implied_value_usd) + ' after odds — two answers to two questions, not two models disagreeing.' }),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(impliedOf(row, DATA.model)) + (impliedOf(row, DATA.model) === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
